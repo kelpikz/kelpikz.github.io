@@ -57,6 +57,7 @@ function drawCels(C, LW, LH, paper, tag) {
   const A = createArt({ S, LW, LH });
   A.R.fill(paper); A.G.fill(paper); A.B.fill(paper);
   for (const c of C) {
+    if (!c.draw) continue;                 // a cel given as pixels (c.pix) goes on the sheet after the matte
     A.pushMask(A.rect(c.x, c.y, c.w, c.h), 0);
     A.reseed(hash(tag + c.name));
     c.draw(A, c.x + c.ax, c.y + c.ay);
@@ -162,6 +163,60 @@ function preview(bg, W, H, atlas, AW, man, mood) {
   return out;
 }
 
+// ---- the still picture, and the mask of its sky ---------------------------------------------------------
+// A place with something that moves behind what it drew gives G.skyMask = { x, y, w, h } in sheet units.
+// Its background calls G.atSky(A) when the sky is done.  Every pixel that changes after that stands in front of the sky.
+// Under the sky lies the far sand: in each column it is at the lowest place where the sky meets what stands in front, near that column,
+// so the sand is always behind the crags and shows only as the bottom of the gaps between them.  m.sand gets it: [x0, step, [y...]].
+// The mask is white: opaque where the sky shows, clear where something stands in front of it or the sand is.
+function drawBackground(PL, G, say) {
+  const A = createArt({ S, LW: G.W, LH: G.H }), m = G.skyMask;
+  let sky = null;
+  G.atSky = m ? B => { sky = [B.R.slice(), B.G.slice(), B.B.slice()]; } : null;
+  PL.background(A, G, say);
+  if (m) {
+    if (!sky) throw new Error('the background of ' + G.place + ' asks for a sky mask but does not call G.atSky');
+    m.pix = skyMask(A, sky, m);
+  }
+  return A;
+}
+function skyMask(A, sky, m) {
+  const x0 = Math.round(m.x * S), y0 = Math.round(m.y * S), w = Math.round(m.w * S), h = Math.round(m.h * S), W = A.W;
+  const at = (src, x, y) => src[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))];
+  let f = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y0 + y) * W + x0 + x;
+    const d = Math.max(Math.abs(A.R[i] - sky[0][i]), Math.abs(A.G[i] - sky[1][i]), Math.abs(A.B[i] - sky[2][i]));
+    f[y * w + x] = d > 0.04 ? 1 : 0;
+  }
+  // the grain of the pastel leaves pinholes in what stands in front: grow it by 2 px, then shrink it back
+  const morph = (src, r, grow) => {
+    const a = new Uint8Array(w * h), b = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let v = grow ? 0 : 1; for (let k = -r; k <= r; k++) v = grow ? v | at(src, x + k, y) : v & at(src, x + k, y); a[y * w + x] = v; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let v = grow ? 0 : 1; for (let k = -r; k <= r; k++) v = grow ? v | at(a, x, y + k) : v & at(a, x, y + k); b[y * w + x] = v; }
+    return b;
+  };
+  f = morph(morph(f, 2, true), 2, false);
+  // the far sand
+  const R = Math.round(40 * S), top = new Int32Array(w), sl = new Int32Array(w);
+  for (let x = 0; x < w; x++) { let y = 0; while (y < h && !f[y * w + x]) y++; top[x] = y; }
+  for (let x = 0; x < w; x++) { let v = 0; for (let k = -R; k <= R; k++) v = Math.max(v, top[Math.min(w - 1, Math.max(0, x + k))]); sl[x] = Math.min(h, v + 3); }
+  for (let x = 0; x < w; x++) for (let y = sl[x]; y < h; y++) f[y * w + x] = 1;
+  m.sand = [m.x, 10, []]; m.top = [m.x, 10, []];
+  for (let X = m.x; X <= m.x + m.w + 0.01; X += 10) {
+    const c = Math.min(w - 1, Math.round((X - m.x) * S));
+    m.sand[2].push(Math.round(m.y + sl[c] / S));
+    m.top[2].push(Math.round(m.y + top[c] / S));            // the top of what stands in front, in this column
+  }
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += at(f, x + dx, y + dy);
+    const j = (y * w + x) * 4; out[j] = out[j + 1] = out[j + 2] = 255; out[j + 3] = 255 * (1 - s / 9) + 0.5;
+  }
+  return { w, h, data: out };
+}
+
 function meanHex(px, W, x0, y0, x1, y1) {
   let r = 0, g = 0, b = 0, n = 0;
   for (let y = y0; y < y1; y += 3) for (let x = x0; x < x1; x += 3) { const i = (y * W + x) * 4; r += px[i]; g += px[i + 1]; b += px[i + 2]; n++; }
@@ -194,8 +249,7 @@ for (const place of places) for (const mood of moods) for (const fmt of fmts) {
   if (G.ink) man.ink = G.ink;            // which ink the page writes with over this sky: 'dark' or 'light'
   let bgRGBA = null, bgW = 0, bgH = 0;
   if (what.includes('bg')) {
-    const A = createArt({ S, LW: G.W, LH: G.H });
-    PL.background(A, G, process.env.VERBOSE ? n => console.log('   ', n) : null);
+    const A = drawBackground(PL, G, process.env.VERBOSE ? n => console.log('   ', n) : null);
     bgRGBA = A.toRGBA(); bgW = A.W; bgH = A.H;
     const png = path.join(tmp, key + '.png'); writePNG(png, bgRGBA, A.W, A.H, false);
     man.bg = key + '.webp'; man.px = [A.W, A.H];
@@ -211,15 +265,21 @@ for (const place of places) for (const mood of moods) for (const fmt of fmts) {
     log.push('sketch ' + webp(png, path.join(assets, man.sketch), 50) + ' KB');
   }
   if (what.includes('cels')) {
+    // the mask of the sky comes from the still picture: draw it if this run did not
+    if (G.skyMask && !G.skyMask.pix) { const A = drawBackground(PL, G); bgRGBA = A.toRGBA(); bgW = A.W; bgH = A.H; }
     const C = PL.cels(G), AW = 1600, AH = packCels(C, AW);
     const A0 = drawCels(C, AW, AH, 0, key), A1 = drawCels(C, AW, AH, 1, key), rgba = matte(A0, A1);
+    for (const c of C) if (c.pix) {
+      const X = Math.round(c.x * S), Y = Math.round(c.y * S), p = c.pix;
+      for (let y = 0; y < p.h; y++) rgba.set(p.data.subarray(y * p.w * 4, (y + 1) * p.w * 4), ((Y + y) * A0.W + X) * 4);
+    }
     const png = path.join(tmp, key + '-cels.png'); writePNG(png, rgba, A0.W, A0.H, true);
     man.atlas = key + '-cels.webp'; man.cels = {};
     for (const c of C) man.cels[c.name] = [Math.round(c.x * S), Math.round(c.y * S), Math.round(c.w * S), Math.round(c.h * S), c.ax, c.ay];
     man.actors = PL.actors(G);
     log.push('cels ' + C.length + ' on ' + A0.W + 'x' + A0.H + ' ' + webp(png, path.join(assets, man.atlas), 84) + ' KB');
     if (has('preview')) {
-      if (!bgRGBA) { const A = createArt({ S, LW: G.W, LH: G.H }); PL.background(A, G); bgRGBA = A.toRGBA(); bgW = A.W; bgH = A.H; }
+      if (!bgRGBA) { const A = drawBackground(PL, G); bgRGBA = A.toRGBA(); bgW = A.W; bgH = A.H; }
       writePNG(path.join(tmp, key + '-preview.png'), preview(bgRGBA, bgW, bgH, rgba, A0.W, man, place === 'floor' ? mood : null), bgW, bgH, false);
     }
   }

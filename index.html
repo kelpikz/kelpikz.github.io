@@ -44,12 +44,13 @@
   ::selection { background: var(--accent); color: var(--bg); }
 
   /* the hour and the stop */
-  .tools { display: flex; align-items: baseline; gap: 1.5em; font-size: .95rem; font-weight: 500; }
-  .moods { display: flex; gap: .9em; }
+  .tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2em 1.5em; font-size: .95rem; font-weight: 500; }
+  .places, .moods { display: flex; gap: .9em; }
   .tools button { font: inherit; color: inherit; text-shadow: inherit; background: none; border: 0; padding: .3em .12em; cursor: pointer; opacity: .74; transition: opacity .15s ease; }
   .tools button:hover, .tools button:focus-visible { opacity: 1; }
-  .moods button[aria-pressed="true"] { opacity: 1; text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: .14em; text-underline-offset: .32em; }
-  .moods button[aria-busy="true"] { opacity: .45; }
+  .tools button[aria-pressed="true"] { opacity: 1; text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: .14em; text-underline-offset: .32em; }
+  .tools button[aria-busy="true"] { opacity: .45; }
+  .tools button[hidden] { display: none; }
 
   /* with no picture (scripts off, or it did not load) the words sit on plain paper */
   body:not(.full):not(.stack) main { padding: 2.2rem var(--gut); max-width: 44rem; }
@@ -111,6 +112,11 @@
   </div>
 
   <div class="tools" id="tools">
+    <div class="places" role="group" aria-label="Place in the picture">
+      <button type="button" data-place="desert" aria-pressed="false" hidden>Desert</button>
+      <button type="button" data-place="forest" aria-pressed="false" hidden>Forest</button>
+      <button type="button" data-place="lake" aria-pressed="false" hidden>Lake</button>
+    </div>
     <div class="moods" role="group" aria-label="Time of day in the picture">
       <button type="button" data-mood="day" aria-pressed="false">Day</button>
       <button type="button" data-mood="dusk" aria-pressed="false">Dusk</button>
@@ -122,7 +128,9 @@
 
 <script src="assets/scenes.js"></script>
 <script>
-/* The lake, moving.
+/* The picture, moving.
+
+   There are three places: the dry land, the forest under the first rain, and the lake.  Each has three hours.
 
    The picture is made the way a drawn film is made.  One background, drawn once.  Over it, loose drawings of everything
    that moves ("cels"), each drawn more than once so the line shifts a little from one to the next.  They are shown twelve
@@ -135,6 +143,7 @@
   var body = document.body, picture = $('picture'), words = $('words'), title = $('title'), h1 = title.querySelector('h1');
   var paint = $('paint'), celsC = $('cels'), veil = $('veil'), pauseBtn = $('pause'), theme = $('theme');
   var moodBtns = Array.prototype.slice.call(document.querySelectorAll('.moods button'));
+  var placeBtns = Array.prototype.slice.call(document.querySelectorAll('.places button'));
   if (!SC || !paint.getContext) return;                 // the words stay, on plain paper
   var pctx = paint.getContext('2d'), cctx = celsC.getContext('2d'), vctx = veil.getContext('2d');
   if (!pctx || !cctx || !vctx) return;
@@ -154,7 +163,26 @@
     return h < 5 || h >= 19.5 ? 'night' : h < 7 || h >= 17 ? 'dusk' : 'day';
   }
 
-  var mood = moodNow(), fmt = 'wide', mode = 'full';
+  // ---- which place.  The lake keeps its old names (day-wide); the others put their own name in front (desert-day-wide).
+  var ALT = {
+    lake: 'A lake drawn in pastel in the manner of Mewar painting. A flower boat rides on blue water below a white pavilion and low hills, and cranes cross the sky.',
+    desert: 'A dry country drawn in pastel in the manner of Mewar painting. Pink and mauve crags stand over an orange plain and the cracked bed of a lake, and a peacock waits on a bare tree under a fierce sun.',
+    forest: 'A forest drawn in pastel in the manner of Mewar painting. Rain falls from a dark cloud on green hills, a waterfall and a pool, and a peacock dances on a red hill.'
+  };
+  var ORDER = ['lake', 'desert', 'forest'];
+  function key(p, m, f) { return (p === 'lake' ? '' : p + '-') + m + '-' + f; }
+  function manOf(p, m, f) { return SC[key(p, m, f)] || SC[key(p, 'day', f)]; }
+  function hasPlace(p) { return !!(SC[key(p, 'day', 'wide')] && SC[key(p, 'day', 'tall')]); }
+  function remember(p) { try { localStorage.setItem('place', p); } catch (e) {} }
+  // a visitor who comes back finds the next place: the lake first, then the dry land, then the forest
+  function placeNow() {
+    var have = ORDER.filter(hasPlace), p = query.get('place'), was = null;
+    if (have.indexOf(p) >= 0) return p;
+    try { was = localStorage.getItem('place'); } catch (e) {}
+    return have[(have.indexOf(was) + 1) % have.length];
+  }
+
+  var place = placeNow(), mood = moodNow(), fmt = 'wide', mode = 'full';
   var bw = 0, bh = 0, k = 1, ox = 0, oy = 0, dpr = 1, K = 1, OX = 0, OY = 0;   // the box, and sheet units to pixels
   var scene = null, CELS = null, ATLAS = null, SS = 1, MUTE = false;
   var actors = [], tick = 0, acc = 0, last = 0, raf = 0;
@@ -174,13 +202,14 @@
     });
     return cache[src];
   }
-  function loadBackground(m, f) {
-    var key = m + '-' + f, man = SC[key];
-    return img(man.bg, 'high').then(function (bg) { return { key: key, mood: m, fmt: f, man: man, bg: bg }; });
+  function loadBackground(p, m, f) {
+    if (!SC[key(p, m, f)]) m = 'day';
+    var kk = key(p, m, f), man = SC[kk];
+    return img(man.bg, 'high').then(function (bg) { return { key: kk, place: p, mood: m, fmt: f, man: man, bg: bg }; });
   }
   function loadAtlas(man, priority) { return img(man.atlas, priority).catch(function () { return null; }); }
-  function loadScene(m, f) {
-    return Promise.all([loadBackground(m, f), loadAtlas(SC[m + '-' + f])]).then(function (r) {
+  function loadScene(p, m, f) {
+    return Promise.all([loadBackground(p, m, f), loadAtlas(manOf(p, m, f))]).then(function (r) {
       r[0].atlas = r[1]; return r[0];
     });
   }
@@ -190,7 +219,7 @@
   function fitBox(man, w, h) { var kk = Math.max(w / man.w, h / man.h); return { k: kk, ox: (w - man.w * kk) * man.focus[0], oy: (h - man.h * kk) * man.focus[1] }; }
   // the part of the box where the sky is kept clear for the words
   function skyRect(f, w, h) {
-    var man = SC['day-' + f], m = fitBox(man, w, h);
+    var man = manOf(place, 'day', f), m = fitBox(man, w, h);
     return { x0: Math.max(0, m.ox), y0: Math.max(0, m.oy), x1: Math.min(w, m.ox + man.w * man.sky.u1 * m.k), y1: Math.min(h, m.oy + man.h * man.sky.v1 * m.k) };
   }
   function setMode(m) { body.classList.toggle('full', m === 'full'); body.classList.toggle('stack', m === 'stack'); }
@@ -246,20 +275,32 @@
 
   // ---- laying a drawing down ------------------------------------------------------------------------
   // name: which drawing.  (ux, uy): where its anchor goes, in sheet units.  sc: size.  flip: mirrored.  squash: narrowed.
+  // While tgt is set, put draws on that sheet instead: tgt = { ctx, x, y }, with (x, y) the pixel of its top-left on the sheet of cels.
+  var tgt = null;
   function put(name, ux, uy, sc, alpha, flip, squash) {
     if (MUTE) return;
     var c = CELS[name]; if (!c) return;
     sc = sc || 1;
-    var m = K / SS * sc, dw = c[2] * m, dh = c[3] * m, X = OX + ux * K, Y = OY + uy * K, ax = c[4] * K * sc, ay = c[5] * K * sc;
-    if (X + dw < 0 || X - dw > celsC.width || Y + dh < 0 || Y - dh > celsC.height) return;
+    var g = tgt ? tgt.ctx : cctx, m = K / SS * sc, dw = c[2] * m, dh = c[3] * m, ax = c[4] * K * sc, ay = c[5] * K * sc;
+    var X = OX + ux * K - (tgt ? tgt.x : 0), Y = OY + uy * K - (tgt ? tgt.y : 0);
+    if (X + dw < 0 || X - dw > g.canvas.width || Y + dh < 0 || Y - dh > g.canvas.height) return;
     var faint = alpha != null && alpha < 1;
-    if (faint) cctx.globalAlpha = alpha;
+    if (faint) g.globalAlpha = alpha;
     if (flip || (squash && squash !== 1)) {
-      cctx.save(); cctx.translate(Math.round(X), Math.round(Y)); cctx.scale((flip ? -1 : 1) * (squash || 1), 1);
-      cctx.drawImage(ATLAS, c[0], c[1], c[2], c[3], -ax, -ay, dw, dh);
-      cctx.restore();
-    } else cctx.drawImage(ATLAS, c[0], c[1], c[2], c[3], Math.round(X - ax), Math.round(Y - ay), Math.round(dw), Math.round(dh));
-    if (faint) cctx.globalAlpha = 1;
+      g.save(); g.translate(Math.round(X), Math.round(Y)); g.scale((flip ? -1 : 1) * (squash || 1), 1);
+      g.drawImage(ATLAS, c[0], c[1], c[2], c[3], -ax, -ay, dw, dh);
+      g.restore();
+    } else g.drawImage(ATLAS, c[0], c[1], c[2], c[3], Math.round(X - ax), Math.round(Y - ay), Math.round(dw), Math.round(dh));
+    if (faint) g.globalAlpha = 1;
+  }
+  // the same, turned by rot (in radians) about its anchor
+  function putRot(name, ux, uy, sc, rot) {
+    if (MUTE) return;
+    var c = CELS[name]; if (!c) return;
+    var g = tgt ? tgt.ctx : cctx, m = K / SS * sc, ax = c[4] * K * sc, ay = c[5] * K * sc;
+    g.save(); g.translate(OX + ux * K - (tgt ? tgt.x : 0), OY + uy * K - (tgt ? tgt.y : 0)); g.rotate(rot);
+    g.drawImage(ATLAS, c[0], c[1], c[2], c[3], -ax, -ay, c[2] * m, c[3] * m);
+    g.restore();
   }
   // rings that open on the water and fade: each is { x, y, sc, n0 }
   function drawRings(list, names, hold, n) {
@@ -417,6 +458,297 @@
         }
       };
     },
+    // two kites turn over the crags.  Their wings are widest when they come toward us and narrow as they cross.
+    wheel: function (a) {
+      return function (n, t) {
+        for (var i = 0; i < a.n; i++) {
+          var th = 2 * Math.PI * t / (a.period * (i ? 1.22 : 1)) + 0.9 + i * 2.6, c = Math.cos(th), s = Math.sin(th);
+          var flap = (Math.floor(n / 3) + i * 5) % 13 === 0;
+          put(a.cels[flap ? 1 : 0], a.cx + a.rx * c * (i ? 0.78 : 1) + i * 46, a.cy + a.ry * s + i * 15, a.size[0] + (a.size[1] - a.size[0]) * (s + 1) / 2, 1, false, 0.34 + 0.66 * Math.abs(c));
+        }
+      };
+    },
+    // something that keeps still, and now and then leans a little and comes back
+    sway: function (a) {
+      var seq = [0, 1, 2, 2, 2, 1, 0], n0 = -1, next = rr(a.every[0], a.every[1]) * 0.5;
+      return function (n, t, adv) {
+        var f = 0;
+        if (adv && n0 < 0 && t >= next) n0 = n;
+        if (n0 >= 0) { var q = Math.floor((n - n0) / a.hold); if (q >= seq.length) { n0 = -1; next = t + rr(a.every[0], a.every[1]); } else f = seq[q]; }
+        put(a.cels[f], a.x, a.y);
+      };
+    },
+    // a few deer cross at a run: up, over, down, and up again
+    bound: function (a) {
+      var dx = a.to[0] - a.from[0], dy = a.to[1] - a.from[1], len = Math.hypot(dx, dy), t0 = a.first;
+      return function (n, t, adv) {
+        if (t < t0) return;
+        var d = (t - t0) * a.speed;
+        if (d > len + a.n * a.gap * 1.4) { if (adv) t0 = t + rr(a.every[0], a.every[1]); return; }
+        for (var i = a.n - 1; i >= 0; i--) {
+          var di = d - i * a.gap * (1 + 0.12 * i); if (di < 0 || di > len) continue;
+          var hop = a.hop * (i % 2 ? 0.88 : 1), u = (di % hop) / hop, e = di / len;
+          put(a.cels[u < 0.3 ? 0 : u < 0.68 ? 1 : 2], a.from[0] + dx * e, a.from[1] + dy * e + (i % 2 ? 7 : 0) - a.height * 4 * u * (1 - u), i ? 0.92 : 1, 1, dx < 0);
+        }
+      };
+    },
+    // The worm of the deep desert, with riders on its back.  It swims through the far sand behind the crags the way a whale swims through
+    // the sea: slow and heavy.  Under the sand it pushes up a swell that runs along over it.  Then it comes up to breathe: the head breaks
+    // out with a blow of sand and the crags before it shake, the long back rolls over in a low arc with sand pouring off it, and it goes
+    // down again, tail last, and the sand falls in after it.  For one pass the line it swims along is fixed on the ground, so the body
+    // follows the head and every ring goes in and out through the same holes.  It is drawn on a sheet of its own, and that sheet is cut
+    // by a mask of the sky taken from the still picture, so the crags and all that stands in front stay in front of it.  Then the sheet
+    // is printed into the sky so that it looks far off (see far, below).
+    worm: function (a) {
+      var off = document.createElement('canvas'), o = off.getContext('2d'), rock = document.createElement('canvas'), rockKey = '';
+      var tmp = document.createElement('canvas'), tc = tmp.getContext('2d'), FILT = typeof tc.filter === 'string';
+      var r = a.r, b = a.box, ys = a.ys, TAU = 2 * Math.PI, dust = [], quakes = [], P = [], prevY = [];
+      var smooth = function (u) { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+      var mod = function (k, m) { return ((k % m) + m) % m; };
+      var line = function (s, x) { var f = clamp((x - s[0]) / s[1], 0, s[2].length - 1.001), j = Math.floor(f); return s[2][j] + (s[2][j + 1] - s[2][j]) * (f - j); };
+      var sand = function (x) { return line(a.sand, x); };     // the far sand, at the bottom of the gaps between the crags
+
+      // the rolls of one pass, each [where it begins, how long it is, where the head breaks out, where the tail goes under, and two
+      // flags for the blow and the fall that have been].  In a roll the line lifts in a hump that rises fast and comes down slow;
+      // between the rolls it swims deep under the sand, a little up and down.
+      var rolls = [], ph = 0, hs = 0, xEnd = 0, x1 = b[0] + b[2] + 2 * r;
+      var bumpU = function (u) { return u <= 0 || u >= 1 ? 0 : Math.pow(Math.sin(Math.PI * Math.pow(u, 0.85)), 1.15); };
+      var bump = function (x) { for (var i = 0; i < rolls.length; i++) { var q = rolls[i]; if (x > q[0] && x < q[0] + q[1]) return bumpU((x - q[0]) / q[1]); } return 0; };
+      var yOf = function (x) { var k = bump(x); return ys + a.deep + 0.25 * r * Math.sin(x / (5 * r) + ph) * (1 - k) - (a.deep + a.peak) * k; };
+      var turn = function (x) { return Math.atan((yOf(x + 1) - yOf(x - 1)) / 2); };
+      var plan = function () {
+        rolls = []; ph = rr(0, TAU);
+        var x = b[0] + b[2] * rr(a.lead[0], a.lead[1]);
+        while (x < x1) { var L = rr(a.roll[0], a.roll[1]) * r; rolls.push([x, L, 0, 0, false, false]); x += L + rr(a.rest[0], a.rest[1]) * r; }
+        rolls.forEach(function (q) {
+          var X; for (X = q[0]; X < q[0] + q[1] && yOf(X) > ys; X += 2); q[2] = X;
+          for (X = q[0] + q[1]; X > q[0] && yOf(X) > ys; X -= 2); q[3] = X;
+        });
+        var e = rolls[rolls.length - 1];
+        hs = rolls[0][0] - 4 * r; xEnd = e[0] + e[1] + 2 * r;
+      };
+      // the line of this pass and the length along it, every 2 units, from behind the tail at the start to past the head at the end
+      var X0 = 0, xs = [], ss = [];
+      var lay = function () {
+        X0 = Math.floor(hs - a.len - 60); xs = []; ss = [];
+        for (var x = X0, s = 0, py = yOf(X0); x <= xEnd + a.len + 60; x += 2) { var y = yOf(x); if (xs.length) s += Math.hypot(2, y - py); xs.push(x); ss.push(s); py = y; }
+      };
+      var xAt = function (s) {
+        var lo = 0, hi = ss.length - 1;
+        if (s <= 0) return xs[0]; if (s >= ss[hi]) return xs[hi];
+        while (hi - lo > 1) { var m = (lo + hi) >> 1; if (ss[m] < s) lo = m; else hi = m; }
+        return xs[lo] + 2 * (s - ss[lo]) / (ss[hi] - ss[lo]);
+      };
+      var sOf = function (x) { return ss[clamp(Math.round((x - X0) / 2), 0, ss.length - 1)]; };
+      // the rings behind the head: how far back along the line, and how big.  They get thinner toward the tail.
+      var size = function (d) { return 1 - 0.68 * Math.pow(Math.max(0, d / a.len - 0.05) / 0.95, 1.5); };
+      var body = [];
+      for (var d = r * a.gap; d < a.len;) { body.push([d, size(d)]); d += r * a.gap * size(d); }
+      // the swell: how much the sand heaves over a part of the body that is dep under ys.  Most when it swims close under the top,
+      // and over the rims of the holes where it comes out and goes in.
+      var heave = function (dep) { return smooth((2.6 * r - dep) / (1.2 * r)) * smooth((dep + 0.6 * r) / (0.8 * r)); };
+
+      // Where the canvas has no filter (Safari has none), the lines are made grey another way: the sheet is laid in 'luminosity' over
+      // plain grey, and that is laid over itself in 'overlay' to make it harder.  Then it is cut to the shape of the sheet again.
+      var gA = null, gB = null;
+      var greys = function (px0, pw, h) {
+        if (!gA) { gA = document.createElement('canvas'); gB = document.createElement('canvas'); }
+        [gA, gB].forEach(function (c) { if (c.width !== pw || c.height !== h) { c.width = pw; c.height = h; } });
+        var ga = gA.getContext('2d'), gb = gB.getContext('2d');
+        gb.globalCompositeOperation = 'source-over'; gb.fillStyle = '#808080'; gb.fillRect(0, 0, pw, h);
+        gb.globalCompositeOperation = 'luminosity'; gb.drawImage(off, px0, 0, pw, h, 0, 0, pw, h);
+        ga.globalCompositeOperation = 'copy'; ga.globalAlpha = 1; ga.drawImage(gB, 0, 0);
+        ga.globalCompositeOperation = 'overlay'; ga.globalAlpha = 0.6; ga.drawImage(gB, 0, 0);
+        ga.globalCompositeOperation = 'destination-in'; ga.globalAlpha = 1; ga.drawImage(off, px0, 0, pw, h, 0, 0, pw, h);
+        ga.globalCompositeOperation = 'source-over';
+        return gA;
+      };
+      // How it is printed into the sky so that it looks far off.  The part of the sheet the worm is on (px0, pw wide, in pixels) goes
+      // onto a second sheet as one tone of shadow, a little blurred, with the lines of the drawing faintly in it.  That goes into the
+      // sky as a dark wash, in thin strips that the hot air near the sand sways from side to side, more so lower down.
+      var far = function (px0, pw, sx, sy, t) {
+        var F = a.far, h = off.height, i, grey = FILT ? null : greys(px0, pw, h);
+        if (tmp.width !== pw || tmp.height !== h) { tmp.width = pw; tmp.height = h; } else tc.clearRect(0, 0, pw, h);
+        if (FILT) tc.filter = 'blur(' + (F.blur * K) + 'px)';
+        tc.drawImage(off, px0, 0, pw, h, 0, 0, pw, h);
+        if (FILT) tc.filter = 'none';
+        tc.globalCompositeOperation = 'source-in';
+        var g = tc.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, F.tone[0]); g.addColorStop(1, F.tone[1]);
+        tc.fillStyle = g; tc.fillRect(0, 0, pw, h);
+        tc.globalCompositeOperation = 'soft-light'; tc.globalAlpha = F.lines;
+        if (FILT) { tc.filter = 'grayscale(1) contrast(1.6)'; tc.drawImage(off, px0, 0, pw, h, 0, 0, pw, h); } else tc.drawImage(grey, 0, 0);
+        tc.globalCompositeOperation = 'multiply'; tc.globalAlpha = F.lines * (FILT ? 0.6 : 0.4);
+        if (FILT) { tc.filter = 'grayscale(1) contrast(1.8) brightness(1.35)'; tc.drawImage(off, px0, 0, pw, h, 0, 0, pw, h); tc.filter = 'none'; } else tc.drawImage(grey, 0, 0);
+        tc.globalAlpha = 1; tc.globalCompositeOperation = 'source-over';
+        var step = Math.max(2, Math.round(1.5 * K));
+        cctx.save(); cctx.globalAlpha = F.alpha; cctx.globalCompositeOperation = 'multiply';
+        for (i = 0; i < h; i += step) {
+          var sh = Math.min(step, h - i), dx = (F.sway[0] + F.sway[1] * Math.pow(i / h, 1.6)) * K * Math.sin(i / (3.2 * K) + t * 5.5);
+          cctx.drawImage(tmp, 0, i, pw, sh, sx + px0 + dx, sy + i, pw, sh);
+        }
+        cctx.restore();
+      };
+      // what stands in front of the worm, on a sheet of its own: the still picture with the sky cut out of it.  The shake moves pieces of it.
+      var rocks = function (sx, sy, sw, sh) {
+        var kk = scene.key + '|' + K + '|' + OX + '|' + OY;
+        if (rockKey === kk) return;
+        rockKey = kk; rock.width = sw; rock.height = sh;
+        var g = rock.getContext('2d');
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(scene.bg, OX - sx, OY - sy, Math.round(scene.man.w * K), Math.round(scene.man.h * K));
+        g.globalCompositeOperation = 'destination-out';
+        tgt = { ctx: g, x: sx, y: sy }; put(a.mask, b[0], b[1]); tgt = null;
+        g.globalCompositeOperation = 'source-over';
+      };
+      // the shake: small tiles of the crags, each moved by the same jolt, most near the hole and at the tips, and less lower down
+      var shake = function (q, e, sx, sy) {
+        var TW = 12, TH = 24, top = a.g - 50, bot = b[1] + b[3], amp = 2 * dpr * e;
+        for (var ux = q.x - a.shake; ux < q.x + a.shake; ux += TW) {
+          var wx = Math.cos((ux + TW / 2 - q.x) / a.shake * Math.PI / 2); wx *= wx;
+          for (var uy = top; uy < bot; uy += TH) {
+            var w = amp * wx * (1 - smooth((uy + TH / 2 - a.g) / (bot - a.g)));
+            if (w < 0.15) continue;
+            var X = Math.max(0, Math.round(OX + ux * K) - sx), Y = Math.max(0, Math.round(OY + uy * K) - sy);
+            var W = Math.min(rock.width, Math.round(OX + (ux + TW) * K) - sx) - X, H = Math.min(rock.height, Math.round(OY + (uy + TH) * K) - sy) - Y;
+            if (W > 0 && H > 0) cctx.drawImage(rock, X, Y, W, H, sx + X + q.jx * w, sy + Y + q.jy * w, W, H);
+          }
+        }
+      };
+      // the sand it throws up: { x, y, vx, vy, age, life, s (size), c (which drawing), g (how fast it falls, in r), fall (a streak) }
+      var grit = function (x, y, vx, vy, life, s, g) { P.push({ x: x, y: y, vx: vx, vy: vy, age: 0, life: life, s: s, c: (Math.random() < 0.3 ? 2 : 0) + (Math.random() < 0.5 ? 1 : 0), g: g }); };
+
+      var t0 = a.wait, s0 = 0;
+      plan(); lay(); s0 = sOf(hs);
+      return function (n, t, adv) {
+        if (t < t0) return;                                // it is under the sand, out of sight
+        var sH = s0 + a.v * (t - t0), hx = xAt(sH), tx = xAt(sH - a.len), i, j, dt = 1 / 12;
+        if (tx > xEnd) {
+          // the pass is over: the next one comes after a while, with its rolls in other places
+          if (adv) { t0 = t + rr(a.every[0], a.every[1]); plan(); lay(); s0 = sOf(hs); dust.length = 0; P.length = 0; prevY.length = 0; }
+          return;
+        }
+        if (adv) {
+          for (i = 0; i < rolls.length; i++) {
+            var q = rolls[i];
+            // it breaks out to breathe: a blow of sand goes up, and the crags shake
+            if (!q[4] && hx > q[2]) {
+              q[4] = true; quakes.push({ x: q[2], t: t, jx: 0, jy: 0, sg: 1 });
+              for (j = 0; j < 36; j++) grit(q[2] + rr(-0.5, 1) * r, ys - rr(0.2, 0.8) * r, a.v * rr(0.1, 0.6) + rr(-1.2, 1.2) * r, -rr(3.5, 7.5) * r, rr(1.1, 1.8), rr(1.2, 2.4), 5.5);
+              for (j = 0; j < 5; j++) dust.push({ x: q[2] + rr(-1.2, 0.8) * r, y: ys + rr(-6, 4), sc: rr(1.1, 1.45), n0: n + j * 3 });
+            }
+            // the tail goes under, and the sand falls in after it from both sides
+            if (!q[5] && tx > q[3]) {
+              q[5] = true;
+              for (j = 0; j < 4; j++) dust.push({ x: q[3] + rr(-1, 1) * r, y: ys + rr(-4, 6), sc: rr(0.8, 1.1), n0: n + j * 4 });
+              for (j = 0; j < 18; j++) { var side = Math.random() < 0.5 ? -1 : 1; grit(q[3] + side * rr(0.6, 1.6) * r, ys - rr(0, 0.4) * r, -side * rr(0.5, 1.5) * r, -rr(0.6, 2) * r, rr(0.6, 1.1), rr(1, 1.8), 6); }
+            }
+          }
+          // dust where the body goes into the sand or comes out of it
+          if (n % 3 === 0) {
+            var last = -1e9, xa = tx, va = yOf(xa) - ys;
+            for (var s2 = sH - a.len + 6; s2 <= sH; s2 += 6) {
+              var xb = xAt(s2), vb = yOf(xb) - ys;
+              if ((va < 0) !== (vb < 0)) { var xc = xa + (xb - xa) * va / (va - vb); if (xc - last > 2.5 * r) { dust.push({ x: xc + rr(-0.4, 0.4) * r, y: ys + rr(0, 6), sc: rr(0.6, 0.95), n0: n }); last = xc; } }
+              xa = xb; va = vb;
+            }
+          }
+        }
+
+        var sx = Math.floor(OX + b[0] * K), sy = Math.floor(OY + b[1] * K), sw = Math.ceil(b[2] * K) + 2, sh = Math.ceil(b[3] * K) + 2;
+        if (!MUTE) { if (off.width !== sw || off.height !== sh) { off.width = sw; off.height = sh; } else o.clearRect(0, 0, sw, sh); }
+        tgt = { ctx: o, x: sx, y: sy };
+        // the swell first, so that the body comes up through it.  top is the line of the heave, every 4 units, on the same places
+        // of the ground every frame: the strip of sand is cut to it, and the marks on its crest and its face keep to those places.
+        if (!MUTE) {
+          var xa2 = Math.ceil(Math.max(b[0] - 10, tx - 5 * r) / 4) * 4, xb2 = Math.min(b[0] + b[2] + 10, hx + 3.5 * r), top = [];
+          for (var X = xa2; X <= xb2; X += 4) {
+            var along = smooth((hx + 3 * r - X) / (3.5 * r)) * smooth((X - tx + 4 * r) / (5 * r)) * (1 - 0.45 * clamp((hx - X) / a.len, 0, 1));
+            var flat = Math.min(ys, sand(X));
+            top.push([X, flat - a.lift * heave(yOf(X) - ys) * along, flat]);
+          }
+          if (top.length > 2) {
+            var PX = function (x) { return OX + x * K - sx; }, PY = function (y) { return OY + y * K - sy; };
+            o.save(); o.beginPath(); o.moveTo(PX(top[0][0]), PY(ys + r));
+            for (i = 0; i < top.length; i++) o.lineTo(PX(top[i][0]), PY(top[i][1]));
+            o.lineTo(PX(top[top.length - 1][0]), PY(ys + r)); o.closePath();
+            o.fillStyle = a.bed; o.fill(); o.clip();
+            // the strip of sand is short: it is laid end to end, and one over another as high as the heave goes in that stretch,
+            // each a unit over the one before so that no gap shows between them
+            var tw = a.tile[0] - 1, th2 = a.tile[1] - 1;
+            for (var lx = b[0] + Math.floor((xa2 - b[0]) / tw) * tw; lx < xb2; lx += tw) {
+              var hiY = ys;
+              for (i = 0; i < top.length; i++) if (top[i][0] >= lx - 4 && top[i][0] <= lx + tw + 4) hiY = Math.min(hiY, top[i][1]);
+              for (var ly = ys; ly + r - a.tile[1] > hiY - th2; ly -= th2) put(a.swell, lx, ly);
+            }
+            o.restore();
+            for (i = 1; i < top.length - 1; i++) {
+              var dh = top[i][2] - top[i][1], k4 = Math.round(top[i][0] / 4);
+              if (dh < 1) continue;
+              if (mod(k4, 2) === 0) { o.globalAlpha = 0.9 * Math.min(1, dh / (0.12 * r)); putRot(a.crest[mod(k4 / 2, a.crest.length)], top[i][0], top[i][1] + 0.6, 1, Math.atan2(top[i + 1][1] - top[i - 1][1], 8)); o.globalAlpha = 1; }
+              if (mod(k4, 3) === 1 && dh > 3) put(a.tick[mod(k4, 2)], top[i][0], top[i][1] + dh * 0.45, 1, 0.6);
+            }
+          }
+        }
+        var boil = Math.floor(n / a.hold);
+        // the bands from the tail to the head, each over the one behind it, and every second one with its ring line.
+        // Each keeps its drawing as it goes, so the skin goes along with the worm.  Those still under the far sand are left out.
+        for (i = body.length - 1; i >= 0; i--) {
+          var bx = xAt(sH - body[i][0]), by = yOf(bx), bs = body[i][1];
+          if (adv) {
+            // sand pours off the back where it lifts out of the sand, and now and then slides off it as it rolls over
+            var rise = prevY[i] == null ? 0 : prevY[i] - by;
+            if (by - r * bs < ys && Math.random() < (rise > 0 ? Math.min(0.9, rise / (0.05 * r)) : 0.06))
+              P.push({ x: bx + rr(-0.4, 0.4) * r * bs, y: by - r * bs * rr(0.6, 0.95), vx: a.v * rr(0.1, 0.5), vy: rr(-0.4, 0.2) * r, age: 0, life: 1.4, c: Math.random() < 0.3 ? 3 : 0, g: 6.5, fall: true });
+            prevY[i] = by;
+          }
+          if (by - r * bs > sand(bx) || bx < b[0] - 3 * r || bx > b[0] + b[2] + 3 * r) continue;
+          var set = i % 2 ? a.rings : a.bands;
+          putRot(set[Math.floor(i / 2) % set.length], bx, by, bs, turn(bx));
+        }
+        var hy = yOf(hx), th = turn(hx);
+        putRot(a.head[boil % a.head.length], hx, hy, 1, th);
+        // the riders sit up on its back, and lean a little with it
+        for (j = 0; j < a.riders.length; j++) {
+          var rx = xAt(sH - a.at[j] * r), ry = yOf(rx), rt = turn(rx), rk = r * size(a.at[j] * r) * 0.86;
+          putRot(a.riders[j], rx + Math.sin(rt) * rk, ry - Math.cos(rt) * rk, 1, rt * 0.35);
+        }
+        // sand pours off the head while it is up and still rising
+        if (hy < ys - 0.2 * r && th < -0.1) put(a.spray[Math.floor(n / 2) % a.spray.length], hx + Math.cos(th) * r, hy + Math.sin(th) * r);
+        if (adv) {
+          for (i = P.length - 1; i >= 0; i--) {
+            var p = P[i]; p.age += dt;
+            if (p.age > p.life || (p.fall && p.y > ys + 0.2 * r)) { P.splice(i, 1); continue; }
+            p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.g * r * dt; p.vx *= 0.95;
+          }
+          for (i = quakes.length - 1; i >= 0; i--) { var qq = quakes[i]; if (t - qq.t > 2) { quakes.splice(i, 1); continue; } qq.sg = -qq.sg; qq.jx = qq.sg * rr(0.6, 1); qq.jy = rr(-0.4, 0.4); }
+        }
+        // the grains, and the streaks turned the way they fall (a longer streak as they fall faster); all fade as they go
+        var lo = tx - 5 * r, hi = hx + 5 * r;
+        for (i = 0; i < P.length; i++) {
+          var pp = P[i], al = 1 - Math.pow(pp.age / pp.life, 2);
+          if (pp.fall) {
+            var sp = Math.hypot(pp.vx, pp.vy) * 0.045;
+            o.globalAlpha = al; putRot(a.pour[pp.c + (sp < 6 ? 0 : sp < 10.5 ? 1 : 2)], pp.x, pp.y, 1, Math.atan2(-pp.vx, pp.vy)); o.globalAlpha = 1;
+          } else put(a.grain[pp.c], pp.x, pp.y, pp.s / 1.8, al);
+          lo = Math.min(lo, pp.x - r); hi = Math.max(hi, pp.x + r);
+        }
+        drawRings(dust, a.dust, 3, n);
+        for (i = 0; i < dust.length; i++) { lo = Math.min(lo, dust[i].x - 5 * r); hi = Math.max(hi, dust[i].x + 5 * r); }
+        o.globalCompositeOperation = 'destination-in';
+        put(a.mask, b[0], b[1]);
+        o.globalCompositeOperation = 'source-over';
+        tgt = null;
+        if (MUTE) return;
+        // only the part of the sheet the worm and its sand are on goes through far
+        var px0 = clamp(Math.floor(OX + lo * K - sx), 0, sw), pw = clamp(Math.ceil(OX + hi * K - sx), 0, sw) - px0;
+        if (pw > 0) far(px0, pw, sx, sy, t);
+        if (quakes.length) {
+          rocks(sx, sy, sw, sh);
+          for (i = 0; i < quakes.length; i++) { var u = t - quakes[i].t; shake(quakes[i], smooth(u / 0.25) * Math.exp(-Math.max(0, u - 0.25) / 0.55), sx, sy); }
+        }
+      };
+    },
     // fireflies: they wander, light, and go dark
     blink: function (a) {
       var F = [];
@@ -446,9 +778,12 @@
 
   // put a scene on the two lower sheets, and its actors at their first places
   function showScene(sc) {
-    scene = sc; mood = sc.mood;
-    body.dataset.mood = mood;
+    scene = sc; place = sc.place; mood = sc.mood;
+    body.dataset.mood = mood; body.dataset.place = place;
+    picture.setAttribute('aria-label', ALT[place]);
     moodBtns.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.mood === mood)); });
+    placeBtns.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.place === place)); });
+    RINGS.length = 0; RINGS.names = null;
     mapScene(sc.man); drawPaint();
     showActors(sc);
   }
@@ -457,7 +792,7 @@
     actors = ATLAS ? sc.man.actors.slice().sort(function (p, q) { return p.z - q.z; }).map(function (a) { return ACT[a.type] ? ACT[a.type](a, !wantPlay) : null; }).filter(Boolean) : [];
     tick = 0; acc = 0; drawCels(false);
   }
-  function setInk() { body.dataset.ink = mood === 'night' ? 'light' : 'dark'; if (scene && scene.man.skyc) theme.setAttribute('content', scene.man.skyc); }
+  function setInk() { body.dataset.ink = (scene && scene.man.ink) || (mood === 'night' ? 'light' : 'dark'); if (scene && scene.man.skyc) theme.setAttribute('content', scene.man.skyc); }
 
   // ---- the clock --------------------------------------------------------------------------------------
   var filming = query.has('film');                       // the clock is then moved by hand (LAKE.step), to record it
@@ -557,10 +892,10 @@
   }
   function plain(sc) { showScene(sc); setInk(); dropVeil(); playing = wantPlay && !!ATLAS; if (playing) run(); }
 
-  function switchMood(m, btn) {
-    if (busy || !scene || m === mood) return;
+  function go(p, m, btn) {
+    if (busy || !scene || (p === place && m === mood)) return;
     busy = true; btn.setAttribute('aria-busy', 'true');
-    loadScene(m, fmt).then(function (sc) {
+    loadScene(p, m, fmt).then(function (sc) {
       btn.removeAttribute('aria-busy');
       if (reduce.matches || !wantPlay) { plain(sc); return; }
       vctx.globalCompositeOperation = 'source-over';
@@ -572,21 +907,28 @@
 
   // ---- start ----------------------------------------------------------------------------------------------
   layout();
-  var man0 = SC[mood + '-' + fmt];
+  var man0 = manOf(place, mood, fmt);
   if (man0.paper) document.documentElement.style.setProperty('--paper', man0.paper);
   moodBtns.forEach(function (b) {
     b.setAttribute('aria-pressed', String(b.dataset.mood === mood));
-    b.addEventListener('click', function () { switchMood(b.dataset.mood, b); });
+    b.addEventListener('click', function () { go(place, b.dataset.mood, b); });
   });
+  var several = ORDER.filter(hasPlace).length > 1;
+  placeBtns.forEach(function (b) {
+    b.hidden = !several || !hasPlace(b.dataset.place);
+    b.setAttribute('aria-pressed', String(b.dataset.place === place));
+    b.addEventListener('click', function () { remember(b.dataset.place); go(b.dataset.place, mood, b); });
+  });
+  remember(place);
   var syncPause = function () { pauseBtn.textContent = wantPlay ? 'Pause' : 'Play'; };
   syncPause();
   pauseBtn.addEventListener('click', function () { wantPlay = !wantPlay; syncPause(); playing = wantPlay && !!ATLAS; if (playing) run(); });
 
   function startScene() {
-    var first = loadBackground(mood, fmt), atlas = loadAtlas(SC[mood + '-' + fmt], 'low');
+    var first = loadBackground(place, mood, fmt), atlas = loadAtlas(manOf(place, mood, fmt), 'low');
     // the first lines come up on the paper, and stay a moment
-    var lines = !reduce.matches && SC[mood + '-' + fmt] === man0 && img(man0.sketch).then(function (s) {
-      if (SC[mood + '-' + fmt] !== man0) return;                               // the window changed shape meanwhile
+    var lines = !reduce.matches && manOf(place, mood, fmt) === man0 && img(man0.sketch).then(function (s) {
+      if (manOf(place, mood, fmt) !== man0) return;                               // the window changed shape meanwhile
       mapScene(man0);
       vctx.fillStyle = man0.paper || '#ece2c7'; vctx.fillRect(0, 0, veil.width, veil.height);
       vctx.drawImage(s, OX, OY, Math.round(man0.w * K), Math.round(man0.h * K));
@@ -608,7 +950,7 @@
   }
   startScene();
 
-  // a touch on the water
+  // a touch on the water, or on the dry ground
   picture.addEventListener('pointerdown', function (e) {
     if (!scene || !playing || !RINGS.names) return;
     var r = picture.getBoundingClientRect(), ux = (e.clientX - r.left - ox) / k, uy = (e.clientY - r.top - oy) / k, w = scene.man.water;
@@ -626,7 +968,7 @@
     var f0 = fmt, w0 = bw, h0 = bh; layout();
     if (!scene) return;
     if ((fmt !== f0 || bw !== w0 || bh !== h0) && (scrib || veil.style.opacity === '1')) dropVeil();
-    if (fmt !== f0) loadScene(mood, fmt).then(function (sc) { if (sc.fmt === fmt) plain(sc); }, function () {});
+    if (fmt !== f0) loadScene(place, mood, fmt).then(function (sc) { if (sc.fmt === fmt) plain(sc); }, function () {});
     else { mapScene(scene.man); drawPaint(); drawCels(false); }
   }
   window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(relayout, 140); });
@@ -641,7 +983,7 @@
     seek: function (n) { if (!scene) return; MUTE = true; for (var i = 1; i < n; i++) { tick++; drawCels(true); } MUTE = false; tick++; drawCels(true); },
     step: function (dt) { advance(dt); },
     skip: function () { if (scrib) { vctx.clearRect(0, 0, veil.width, veil.height); endScribble(); } },
-    state: function () { return { mood: mood, fmt: fmt, mode: mode, tick: tick, busy: busy, playing: playing, scribbling: !!scrib, box: [bw, bh], k: k, dpr: dpr }; }
+    state: function () { return { place: place, mood: mood, fmt: fmt, mode: mode, tick: tick, busy: busy, playing: playing, scribbling: !!scrib, box: [bw, bh], k: k, dpr: dpr }; }
   };
 })();
 </script>
