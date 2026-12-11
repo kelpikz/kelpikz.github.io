@@ -77,7 +77,7 @@ STAGE.places.desert = (function () {
     // far is how the page prints it into the sky so that it looks far off: one tone of shadow (tone, from top to bottom) with a little
     // of the lines of the drawing in it (lines), a little blurred (blur), as a dark wash (alpha), and swayed by the hot air near the sand
     // (sway: how far at the top and how much more at the bottom).
-    if (!night && !dusk) {
+    if (!night) {
       const r = wide ? 34 : 26, g = wide ? 500 : 608, u = k => Math.round(k * r * 10) / 10;
       G.wormRun = Object.assign({ r, g, ys: Math.round(g + (wide ? 0.12 : -0.45) * r), deep: u(1.6), peak: u(1.1), lift: u(0.55), tile: [256, Math.round(2.4 * r)], bed: '#e2a23e', gap: 0.5, v: u(2.2), wait: 0.2, every: [2, 6],
         far: { tone: ['#9e622a', '#c88430'], lines: 0.5, blur: 0.35, alpha: 0.46, sway: [0.5, 2.4] } },
