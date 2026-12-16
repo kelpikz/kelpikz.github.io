@@ -987,5 +987,15 @@
   };
 })();
 </script>
+<script>
+  if (location.protocol === 'https:' || location.protocol === 'http:') {
+    window.addEventListener('load', function () {
+      var counter = document.createElement('script');
+      counter.dataset.goatcounter = 'https://kelpikz.goatcounter.com/count';
+      counter.src = 'https://gc.zgo.at/count.js';
+      document.head.appendChild(counter);
+    }, { once: true });
+  }
+</script>
 </body>
 </html>
